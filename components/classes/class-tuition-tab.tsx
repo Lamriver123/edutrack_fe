@@ -7,7 +7,7 @@ import {
   CheckCircle2,
   Coins,
   FileText,
-  Filter,
+  History,
   LoaderCircle,
   RefreshCw,
   Save,
@@ -19,7 +19,6 @@ import type { InvoiceTemplate } from "@/types/invoice-template";
 import { ReceiptHistory } from "./tuition/receipt-history";
 import { BillingStudentList } from "./tuition/billing-student-list";
 import { TuitionMetric } from "./tuition/tuition-metric";
-import { TuitionOptions } from "./tuition/tuition-options";
 import { PriceHistoryModal } from "./tuition/price-history-modal";
 import {
   BULK_RECEIPT_DOWNLOAD_ID,
@@ -30,10 +29,8 @@ import {
   formatDateInput,
   getReceiptPreviewErrorHtml,
   getTuitionEntriesPeriod,
-  initialFilters,
   initialIssueForm,
   toDateInputValue,
-  type BillingFilterState,
   type IssueFormState,
   type IssueMode,
   type PaymentFormState,
@@ -62,7 +59,6 @@ import {
   InlineLoading,
   PrimaryAction,
   SecondaryAction,
-  TextInput,
 } from "./classroom-ui";
 
 import { useNotice } from "@/components/ui/notice-provider";
@@ -107,8 +103,6 @@ export function ClassTuitionTab({
   onClassUpdated?: (classroom: Classroom) => void;
   onInitialIssueHandled?: () => void;
 }) {
-  const [filters, setFilters] = useState<BillingFilterState>(initialFilters);
-  const [isDateFilterOpen, setIsDateFilterOpen] = useState(false);
   const [isPriceHistoryOpen, setIsPriceHistoryOpen] = useState(false);
   const [overview, setOverview] = useState<BillingOverview | null>(null);
   const [receipts, setReceipts] = useState<ReceiptListItem[]>([]);
@@ -160,11 +154,9 @@ export function ClassTuitionTab({
 
       try {
         const [nextOverview, nextReceipts] = await Promise.all([
-          schoolApi.getBillingOverview(classroom.id, filters),
+          schoolApi.getBillingOverview(classroom.id),
           schoolApi.listReceipts({
             classId: classroom.id,
-            fromDate: filters.fromDate || undefined,
-            toDate: filters.toDate || undefined,
           }),
         ]);
 
@@ -176,7 +168,7 @@ export function ClassTuitionTab({
         if (!silent) setIsLoading(false);
       }
     },
-    [classroom.id, filters, setNotice],
+    [classroom.id, setNotice],
   );
 
   useEffect(() => {
@@ -212,8 +204,6 @@ export function ClassTuitionTab({
 
     const nextForm = {
       ...initialIssueForm,
-      fromDate: filters.fromDate,
-      toDate: filters.toDate,
     };
 
     setIssueMode(initialIssueMode);
@@ -259,8 +249,6 @@ export function ClassTuitionTab({
   ) {
     const nextForm = {
       ...initialIssueForm,
-      fromDate: filters.fromDate,
-      toDate: filters.toDate,
     };
 
     setIssueMode(mode);
@@ -809,101 +797,51 @@ export function ClassTuitionTab({
         isLoading={isUpdatingPrice}
         makeupPrice={classroom.makeupPrice}
         onChange={setPriceForm}
+        onPriceHistory={() => setIsPriceHistoryOpen(true)}
         onSubmit={requestUpdatePrice}
         priceEffectiveFrom={classroom.priceEffectiveFrom}
         regularPrice={classroom.regularPrice}
       />
 
-      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-        {filters.fromDate || filters.toDate ? (
-          <span className="mr-auto text-[13px] font-semibold text-[var(--neutral-600)]">
-            Khoảng ngày:{" "}
-            {filters.fromDate ? formatDateInput(filters.fromDate) : "Tất cả"}
-            {" – "}
-            {filters.toDate ? formatDateInput(filters.toDate) : "Hiện tại"}
-          </span>
-        ) : null}
-        <SecondaryAction
-          aria-controls={`billing-date-filters-${classroom.id}`}
-          aria-expanded={isDateFilterOpen}
-          icon={<Filter size={16} />}
-          onClick={() => setIsDateFilterOpen((current) => !current)}
-          type="button"
-        >
-          Lọc{filters.fromDate || filters.toDate ? " (đang áp dụng)" : ""}
-        </SecondaryAction>
-        <SecondaryAction
-          icon={<RefreshCw size={16} />}
-          onClick={() => void loadBillingData()}
-          type="button"
-        >
-          Tải lại
-        </SecondaryAction>
-        <TuitionOptions onPriceHistory={() => setIsPriceHistoryOpen(true)} />
-      </div>
-
-      {isDateFilterOpen ? (
-        <div
-          id={`billing-date-filters-${classroom.id}`}
-          className="grid min-w-0 gap-3 rounded-lg border border-[var(--neutral-200)] bg-[var(--neutral-50)] p-4 lg:grid-cols-[1fr_1fr_auto] lg:items-end"
-        >
-          <TextInput
-            icon={<CalendarDays size={16} />}
-            label="Từ ngày"
-            onChange={(event) =>
-              setFilters((current) => ({
-                ...current,
-                fromDate: event.target.value,
-              }))
-            }
-            type="date"
-            value={filters.fromDate}
-          />
-          <TextInput
-            icon={<CalendarDays size={16} />}
-            label="Đến ngày"
-            onChange={(event) =>
-              setFilters((current) => ({
-                ...current,
-                toDate: event.target.value,
-              }))
-            }
-            type="date"
-            value={filters.toDate}
-          />
-          <SecondaryAction
-            className="w-full lg:w-auto"
-            disabled={!filters.fromDate && !filters.toDate}
-            onClick={() => setFilters(initialFilters)}
-            type="button"
-          >
-            Xóa bộ lọc
-          </SecondaryAction>
-        </div>
-      ) : null}
-
-      {isLoading ? (
-        <InlineLoading text="Đang tải dữ liệu học phí..." />
-      ) : (
-        <div className="grid gap-4">
-          <section className="rounded-lg border border-[var(--neutral-200)] bg-white p-4">
-            <div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <h3 className="text-[18px] font-extrabold text-[var(--brand-950)]">
-                  Học sinh cần xuất hóa đơn
-                </h3>
-                <p className="text-[14px] font-semibold text-[var(--neutral-500)]">
-                  Gợi ý xuất sau 10 buổi hoặc chọn thủ công từng buổi.
-                </p>
-              </div>
+      <div className="grid gap-4">
+        <section className="rounded-lg border border-[var(--neutral-200)] bg-white p-4">
+          <div className="mb-4">
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="min-w-0 text-[18px] font-extrabold text-[var(--brand-950)]">
+                Học sinh cần xuất hóa đơn
+              </h3>
+              <SecondaryAction
+                aria-label="Tải lại dữ liệu học phí"
+                className="!size-11 shrink-0 !p-0"
+                disabled={isLoading}
+                icon={
+                  <RefreshCw
+                    aria-hidden="true"
+                    className={isLoading ? "animate-spin" : undefined}
+                    size={18}
+                  />
+                }
+                onClick={() => void loadBillingData()}
+                title="Tải lại dữ liệu học phí"
+                type="button"
+              />
             </div>
+            <p className="mt-1 text-[14px] font-semibold text-[var(--neutral-500)]">
+              Gợi ý xuất sau 10 buổi hoặc chọn thủ công từng buổi.
+            </p>
+          </div>
 
+          {isLoading ? (
+            <InlineLoading text="Đang tải dữ liệu học phí..." />
+          ) : (
             <BillingStudentList
               onIssue={(row) => void openIssueModal(row)}
               students={overview?.students ?? []}
             />
-          </section>
+          )}
+        </section>
 
+        {!isLoading ? (
           <ReceiptHistory
             isMutatingReceipt={isMutatingReceipt}
             onBulkDownload={(selectedReceipts) =>
@@ -916,8 +854,8 @@ export function ClassTuitionTab({
             onView={(receipt) => void viewReceipt(receipt)}
             receipts={receipts}
           />
-        </div>
-      )}
+        ) : null}
+      </div>
 
       {isPriceHistoryOpen ? (
         <PriceHistoryModal
@@ -1079,6 +1017,7 @@ function PriceSettingsPanel({
   isLoading,
   makeupPrice,
   onChange,
+  onPriceHistory,
   onSubmit,
   priceEffectiveFrom,
   regularPrice,
@@ -1087,6 +1026,7 @@ function PriceSettingsPanel({
   isLoading: boolean;
   makeupPrice: number;
   onChange: (form: PriceFormState) => void;
+  onPriceHistory: () => void;
   onSubmit: () => void;
   priceEffectiveFrom?: string | null;
   regularPrice: number;
@@ -1122,7 +1062,7 @@ function PriceSettingsPanel({
         </div>
       </div>
 
-      <div className="mt-4 grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-[repeat(3,minmax(0,1fr))_minmax(190px,0.7fr)]">
+      <div className="mt-4 grid min-w-0 gap-3 md:grid-cols-3">
         <CurrencyField
           label="Giá buổi thường"
           onChange={(value) => onChange({ ...form, regularPrice: value })}
@@ -1137,23 +1077,31 @@ function PriceSettingsPanel({
           onChange={(value) => onChange({ ...form, priceEffectiveFrom: value })}
           value={form.priceEffectiveFrom}
         />
-        <div className="grid content-end">
-          <PrimaryAction
-            className="!h-12 w-full whitespace-nowrap"
-            disabled={isLoading}
-            icon={
-              isLoading ? (
-                <LoaderCircle className="animate-spin" size={16} />
-              ) : (
-                <Save size={16} />
-              )
-            }
-            onClick={onSubmit}
-            type="button"
-          >
-            Cập nhật giá
-          </PrimaryAction>
-        </div>
+      </div>
+      <div className="mt-4 grid gap-3 sm:flex sm:justify-end">
+        <SecondaryAction
+          className="!h-12 w-full whitespace-nowrap sm:w-auto"
+          icon={<History size={16} />}
+          onClick={onPriceHistory}
+          type="button"
+        >
+          Lịch sử học phí
+        </SecondaryAction>
+        <PrimaryAction
+          className="!h-12 w-full whitespace-nowrap sm:w-auto"
+          disabled={isLoading}
+          icon={
+            isLoading ? (
+              <LoaderCircle className="animate-spin" size={16} />
+            ) : (
+              <Save size={16} />
+            )
+          }
+          onClick={onSubmit}
+          type="button"
+        >
+          Cập nhật giá
+        </PrimaryAction>
       </div>
     </section>
   );

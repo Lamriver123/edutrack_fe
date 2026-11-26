@@ -99,8 +99,14 @@ async function setup(page: Page, failure = { active: false }) {
 }
 
 async function openHistory(page: Page) {
-  await page.locator("summary").filter({ hasText: "Tùy chọn" }).click();
   await page
+    .locator("section")
+    .filter({
+      has: page.getByRole("heading", {
+        name: "Cập nhật giá buổi học",
+        exact: true,
+      }),
+    })
     .getByRole("button", { name: "Lịch sử học phí", exact: true })
     .click();
   await expect(
@@ -114,14 +120,12 @@ for (const width of [1440, 390]) {
   }, testInfo) => {
     await page.setViewportSize({ width, height: 1000 });
     const writes = await setup(page);
-    const history = page
-      .getByRole("dialog")
-      .filter({
-        has: page.getByRole("heading", {
-          name: "Lịch sử học phí",
-          exact: true,
-        }),
-      });
+    const history = page.getByRole("dialog").filter({
+      has: page.getByRole("heading", {
+        name: "Lịch sử học phí",
+        exact: true,
+      }),
+    });
     await expect(
       history.getByRole("button", { name: /^Xóa mức giá áp dụng/ }),
     ).toHaveCount(1);
@@ -130,7 +134,9 @@ for (const width of [1440, 390]) {
     await expect(
       page.getByRole("heading", { name: "Xác nhận xóa mức học phí" }),
     ).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath("price-delete-confirmation.png") });
+    await page.screenshot({
+      path: testInfo.outputPath("price-delete-confirmation.png"),
+    });
     expect(writes).toHaveLength(0);
     const confirm = page.getByRole("dialog").last();
     await confirm.getByRole("button", { name: "Hủy", exact: true }).click();
@@ -156,12 +162,9 @@ for (const width of [1440, 390]) {
     ).toBe(true);
     await page.screenshot({ path: testInfo.outputPath("price-deleted.png") });
     await history.getByRole("button", { name: "Đóng", exact: true }).click();
-    await expect(
-      page.getByLabel(/^Giá buổi thường/),
-    ).toHaveValue("100.000");
-    await expect(
-      page.getByLabel(/^Giá học kèm 1:1/),
-    ).toHaveValue("150.000");
+    await expect(page.getByLabel(/^Giá buổi thường/)).toHaveValue("100.000");
+    await expect(page.getByLabel(/^Giá học kèm 1:1/)).toHaveValue("150.000");
+    await page.screenshot({ path: testInfo.outputPath("price-settings.png") });
     await openHistory(page);
     await expect(history.locator("article")).toHaveCount(1);
     await history.getByRole("button", { name: "Đóng", exact: true }).click();
@@ -177,7 +180,9 @@ for (const width of [1440, 390]) {
       .getByRole("button", { name: "Cập nhật giá", exact: true })
       .click();
     await expect.poll(() => writes.length).toBe(2);
-    await expect(page.getByRole("heading", { name: "Xác nhận cập nhật giá" })).toBeHidden();
+    await expect(
+      page.getByRole("heading", { name: "Xác nhận cập nhật giá" }),
+    ).toBeHidden();
     expect(writes[1]).toMatchObject({
       method: "PATCH",
       body: {

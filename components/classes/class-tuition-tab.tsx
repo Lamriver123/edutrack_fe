@@ -924,6 +924,15 @@ export function ClassTuitionTab({
           classId={classroom.id}
           className={classroom.name}
           onClose={() => setIsPriceHistoryOpen(false)}
+          onDeleted={(updatedClass) => {
+            onClassUpdated?.(updatedClass);
+            setPriceForm(buildPriceForm(updatedClass));
+            setNotice({
+              type: "success",
+              text: "Đã xóa mức học phí. Bạn có thể cập nhật lại giá.",
+            });
+            void loadBillingData();
+          }}
         />
       ) : null}
 

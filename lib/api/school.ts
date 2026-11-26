@@ -197,6 +197,13 @@ export const schoolApi = {
     });
   },
 
+  deleteClassPriceVersion(classId: string, priceVersionId: string) {
+    return apiRequest<Classroom>(
+      `/classes/${classId}/price-history/${priceVersionId}`,
+      { method: "DELETE", token: getToken() },
+    );
+  },
+
   getClassSchedules(classId: string) {
     return apiRequest<ClassScheduleOverview>(`/classes/${classId}/schedules`, {
       token: getToken(),

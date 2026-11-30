@@ -13,7 +13,12 @@ export class ApiError extends Error {
   code?: string;
   details: unknown;
 
-  constructor(message: string, status: number, details: unknown, code?: string) {
+  constructor(
+    message: string,
+    status: number,
+    details: unknown,
+    code?: string,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
@@ -35,20 +40,76 @@ export type ApiBlobResponse = {
 
 let refreshPromise: Promise<AuthResponse | null> | null = null;
 const AUTH_REFRESH_LOCK_NAME = "edutrack-auth-refresh";
+const AUTH_SESSION_TIMEOUT_MS = 30_000;
+
+function withAuthSessionTimeout<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  parentSignal?: AbortSignal | null,
+) {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onParentAbort: (() => void) | undefined;
+  const interrupted = new Promise<never>((_resolve, reject) => {
+    const interrupt = (reason: unknown) => {
+      reject(reason);
+      controller.abort(reason);
+    };
+    onParentAbort = () => interrupt(parentSignal?.reason);
+
+    if (parentSignal?.aborted) {
+      onParentAbort();
+      return;
+    }
+
+    parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+    timer = setTimeout(() => {
+      const message = "Máy chủ phản hồi quá lâu. Vui lòng thử kết nối lại.";
+      interrupt(
+        new ApiError(
+          message,
+          408,
+          {
+            code: "AUTH_SESSION_TIMEOUT",
+            message,
+          },
+          "AUTH_SESSION_TIMEOUT",
+        ),
+      );
+    }, AUTH_SESSION_TIMEOUT_MS);
+  });
+
+  return Promise.race([
+    Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return work(controller.signal);
+    }),
+    interrupted,
+  ]).finally(() => {
+    clearTimeout(timer);
+    if (onParentAbort)
+      parentSignal?.removeEventListener("abort", onParentAbort);
+  });
+}
 
 export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {},
 ) {
-  const response = await executeRequest(path, options);
+  const request = async (signal = options.signal ?? undefined) => {
+    const response = await executeRequest(path, { ...options, signal });
 
-  const payload = await readResponsePayload(response);
+    const payload = await readResponsePayload(response);
 
-  if (!response.ok) {
-    throwApiError(response, payload);
-  }
+    if (!response.ok) {
+      throwApiError(response, payload);
+    }
 
-  return payload as T;
+    return payload as T;
+  };
+
+  return path === "/auth/me"
+    ? withAuthSessionTimeout(request, options.signal)
+    : request();
 }
 
 export async function apiBlobRequest(
@@ -95,6 +156,7 @@ async function executeRequest(path: string, options: ApiRequestOptions) {
   ) {
     refreshAttempted = true;
     const refreshedSession = await refreshSession(activeToken);
+    requestOptions.signal?.throwIfAborted();
 
     if (!refreshedSession) {
       throw createSessionExpiredError();
@@ -104,6 +166,7 @@ async function executeRequest(path: string, options: ApiRequestOptions) {
   }
 
   const send = (accessToken: string | null) => {
+    requestOptions.signal?.throwIfAborted();
     const headers = new Headers(baseHeaders);
 
     if (requiresAuth) {
@@ -122,6 +185,7 @@ async function executeRequest(path: string, options: ApiRequestOptions) {
   };
 
   let response = await send(activeToken);
+  requestOptions.signal?.throwIfAborted();
 
   if (
     response.status === 401 &&
@@ -131,6 +195,7 @@ async function executeRequest(path: string, options: ApiRequestOptions) {
   ) {
     refreshAttempted = true;
     const refreshedSession = await refreshSession(activeToken);
+    requestOptions.signal?.throwIfAborted();
 
     if (!refreshedSession) {
       throw createSessionExpiredError();
@@ -138,6 +203,7 @@ async function executeRequest(path: string, options: ApiRequestOptions) {
 
     activeToken = getRefreshedAccessToken(refreshedSession, expectedUserId);
     response = await send(activeToken);
+    requestOptions.signal?.throwIfAborted();
   }
 
   if (
@@ -157,33 +223,48 @@ async function refreshSession(observedAccessToken: string | null) {
     return refreshPromise;
   }
 
-  refreshPromise = coordinateRefresh(observedAccessToken).finally(
-    () => {
-      refreshPromise = null;
-    },
-  );
+  refreshPromise = coordinateRefresh(observedAccessToken).finally(() => {
+    refreshPromise = null;
+  });
 
   return refreshPromise;
 }
 
 async function coordinateRefresh(observedAccessToken: string | null) {
-  const runRefresh = () => refreshOrReuseStoredSession(observedAccessToken);
+  return withAuthSessionTimeout(async (signal) => {
+    // Bound the lock callback too: cancelling a stalled refresh must release
+    // its lock even if the underlying request ignores cancellation.
+    const runRefresh = () =>
+      withAuthSessionTimeout(
+        (refreshSignal) =>
+          refreshOrReuseStoredSession(observedAccessToken, refreshSignal),
+        signal,
+      );
 
-  if (typeof navigator !== "undefined" && navigator.locks) {
-    return navigator.locks.request(AUTH_REFRESH_LOCK_NAME, runRefresh);
-  }
+    if (typeof navigator !== "undefined" && navigator.locks) {
+      return navigator.locks.request(
+        AUTH_REFRESH_LOCK_NAME,
+        { signal },
+        runRefresh,
+      );
+    }
 
-  return runRefresh();
+    return runRefresh();
+  });
 }
 
-async function refreshOrReuseStoredSession(observedAccessToken: string | null) {
+async function refreshOrReuseStoredSession(
+  observedAccessToken: string | null,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
   const replacement = getStoredReplacementSession(observedAccessToken);
 
   if (replacement) {
     return replacement;
   }
 
-  const session = await performRefreshSession(observedAccessToken);
+  const session = await performRefreshSession(observedAccessToken, signal);
 
   return session ?? getStoredReplacementSession(observedAccessToken);
 }
@@ -222,14 +303,21 @@ function getRefreshedAccessToken(
   return session.accessToken;
 }
 
-async function performRefreshSession(observedAccessToken: string | null) {
+async function performRefreshSession(
+  observedAccessToken: string | null,
+  signal: AbortSignal,
+) {
   const response = await fetch(getApiRequestUrl("/auth/refresh"), {
     method: "POST",
     credentials: "include",
+    cache: "no-store",
+    signal,
   });
+  signal.throwIfAborted();
 
   if (!response.ok) {
     const payload = await readResponsePayload(response);
+    signal.throwIfAborted();
 
     if (response.status === 401 || response.status === 403) {
       tokenStorage.expireSession(observedAccessToken);
@@ -240,6 +328,7 @@ async function performRefreshSession(observedAccessToken: string | null) {
   }
 
   const session = (await response.json()) as AuthResponse;
+  signal.throwIfAborted();
   tokenStorage.setSession(session.accessToken, session.user);
 
   return session;

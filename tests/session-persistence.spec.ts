@@ -9,6 +9,14 @@ const user = {
   hasPaymentQr: false,
 };
 
+const expiredAccessToken = `header.${Buffer.from(
+  JSON.stringify({ sub: user.id, exp: 1 }),
+).toString("base64url")}.signature`;
+
+const restoredAccessToken = `header.${Buffer.from(
+  JSON.stringify({ sub: user.id, exp: 4102444800 }),
+).toString("base64url")}.signature`;
+
 const dashboardOverview = {
   generatedAt: "2026-09-27T00:00:00.000Z",
   today: "2026-09-27",
@@ -57,6 +65,230 @@ async function seedSession(page: Page, accessToken = "stored-access-token") {
 async function fulfillDashboard(route: Route) {
   await route.fulfill({ json: dashboardOverview });
 }
+
+test("a stalled refresh times out and can be retried without losing the stored token", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.addInitScript(
+    (token) => localStorage.setItem("edutrack.accessToken", token),
+    expiredAccessToken,
+  );
+  let refreshCount = 0;
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth/refresh") {
+      refreshCount += 1;
+      if (refreshCount === 1) return;
+      return route.fulfill({
+        json: { accessToken: restoredAccessToken, user },
+      });
+    }
+    if (path === "/api/auth/me") return route.fulfill({ json: user });
+    if (path === "/api/dashboard/overview") return fulfillDashboard(route);
+    return route.fulfill({ json: { message: "OK" } });
+  });
+  await page.goto("/dashboard");
+  await expect.poll(() => refreshCount).toBe(1);
+  await page.clock.fastForward(31_000);
+  await expect(
+    page.getByRole("heading", { name: "Chưa thể khôi phục phiên đăng nhập" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => localStorage.getItem("edutrack.accessToken")),
+  ).toBe(expiredAccessToken);
+  await page.getByRole("button", { name: "Thử kết nối lại" }).click();
+  await expect(page.getByText(user.fullName).first()).toBeVisible();
+  expect(refreshCount).toBe(2);
+  expect(
+    await page.evaluate(() => localStorage.getItem("edutrack.accessToken")),
+  ).toBe(restoredAccessToken);
+});
+
+test("a stalled profile request falls back to the stored user without signing out", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await seedSession(page, restoredAccessToken);
+  let profileRequested = false;
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth/me") {
+      profileRequested = true;
+      return;
+    }
+    if (path === "/api/dashboard/overview") return fulfillDashboard(route);
+    return route.fulfill({ json: { message: "OK" } });
+  });
+  await page.goto("/dashboard");
+  await expect.poll(() => profileRequested).toBe(true);
+  await page.clock.fastForward(31_000);
+  await expect(page.getByText(user.fullName).first()).toBeVisible();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  expect(
+    await page.evaluate(() => localStorage.getItem("edutrack.accessToken")),
+  ).toBe(restoredAccessToken);
+});
+
+test("a held refresh lock times out without bypassing it and can recover", async ({
+  context,
+  page,
+}) => {
+  const holder = await context.newPage();
+  await holder.goto("/offline");
+  await holder.evaluate(() => {
+    void navigator.locks.request("edutrack-auth-refresh", () => {
+      localStorage.setItem("session-test.lock-held", "true");
+      return new Promise(() => undefined);
+    });
+  });
+  await expect
+    .poll(() =>
+      holder.evaluate(() => localStorage.getItem("session-test.lock-held")),
+    )
+    .toBe("true");
+  await page.clock.install();
+  let refreshCount = 0;
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth/refresh") {
+      refreshCount += 1;
+      return route.fulfill({
+        json: { accessToken: restoredAccessToken, user },
+      });
+    }
+    if (path === "/api/auth/me") return route.fulfill({ json: user });
+    if (path === "/api/dashboard/overview") return fulfillDashboard(route);
+    return route.fulfill({ json: { message: "OK" } });
+  });
+  await page.goto("/dashboard");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () => (await navigator.locks.query()).pending?.length ?? 0,
+      ),
+    )
+    .toBeGreaterThan(0);
+  await page.clock.fastForward(31_000);
+  await expect(
+    page.getByRole("heading", { name: "Chưa thể khôi phục phiên đăng nhập" }),
+  ).toBeVisible();
+  expect(refreshCount).toBe(0);
+  await holder.close();
+  await page.getByRole("button", { name: "Thử kết nối lại" }).click();
+  await expect(page.getByText(user.fullName).first()).toBeVisible();
+  expect(refreshCount).toBe(1);
+});
+
+test("a late refresh body cannot overwrite the recovered session", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  await page.addInitScript(
+    ({ token, user }) => {
+      localStorage.setItem("edutrack.accessToken", token);
+      const state = window as typeof window & {
+        releaseLateRefresh?: () => void;
+        lateRefreshFinished?: boolean;
+      };
+      const originalFetch = window.fetch.bind(window);
+      let intercepted = false;
+      window.fetch = async (...args) => {
+        if (String(args[0]).endsWith("/api/auth/refresh") && !intercepted) {
+          intercepted = true;
+          const response = new Response("", { status: 200 });
+          // A successful response with a stalled body ignores abort on purpose.
+          response.json = () =>
+            new Promise((resolve) => {
+              state.releaseLateRefresh = () => {
+                resolve({ accessToken: "late-access-token", user });
+                state.lateRefreshFinished = true;
+              };
+            });
+          return response;
+        }
+        return originalFetch(...args);
+      };
+    },
+    { token: expiredAccessToken, user },
+  );
+  let refreshCount = 0;
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth/refresh") {
+      refreshCount += 1;
+      return route.fulfill({
+        json: { accessToken: restoredAccessToken, user },
+      });
+    }
+    if (path === "/api/auth/me") return route.fulfill({ json: user });
+    if (path === "/api/dashboard/overview") return fulfillDashboard(route);
+    return route.fulfill({ json: { message: "OK" } });
+  });
+  await page.goto("/dashboard");
+  await page.waitForFunction(() =>
+    Boolean(
+      (window as typeof window & { releaseLateRefresh?: () => void })
+        .releaseLateRefresh,
+    ),
+  );
+  await page.clock.fastForward(31_000);
+  await expect(
+    page.getByRole("heading", { name: "Chưa thể khôi phục phiên đăng nhập" }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("session-retry-mobile.png"),
+  });
+  await page.getByRole("button", { name: "Thử kết nối lại" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Bảng điều khiển", exact: true }),
+  ).toBeVisible();
+  expect(refreshCount).toBe(1);
+  await page.evaluate(() =>
+    (
+      window as typeof window & { releaseLateRefresh: () => void }
+    ).releaseLateRefresh(),
+  );
+  await page.waitForFunction(
+    () =>
+      (window as typeof window & { lateRefreshFinished?: boolean })
+        .lateRefreshFinished,
+  );
+  expect(
+    await page.evaluate(() => localStorage.getItem("edutrack.accessToken")),
+  ).toBe(restoredAccessToken);
+});
+
+test("an expired refresh session clears old credentials and returns to login", async ({
+  page,
+}) => {
+  await seedSession(page, expiredAccessToken);
+  let refreshCount = 0;
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth/refresh") {
+      refreshCount += 1;
+      return route.fulfill({
+        status: 401,
+        json: { message: "Phiên đăng nhập đã hết hạn." },
+      });
+    }
+    return route.fulfill({ json: { message: "OK" } });
+  });
+  await page.goto("/dashboard");
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(
+    page.getByRole("heading", { name: "Đăng nhập hệ thống" }),
+  ).toBeVisible();
+  expect(refreshCount).toBe(1);
+  expect(
+    await page.evaluate(() => localStorage.getItem("edutrack.accessToken")),
+  ).toBeNull();
+  expect(
+    await page.evaluate(() => localStorage.getItem("edutrack.user")),
+  ).toBeNull();
+});
 
 test("reopening the installed app restores the stored session from the root URL", async ({
   context,
@@ -155,9 +387,7 @@ test("an expired access token uses one same-origin refresh and persists the rota
   expect(new Set(authOrigins)).toEqual(new Set([new URL(page.url()).origin]));
   await expect
     .poll(() =>
-      page.evaluate(() =>
-        window.localStorage.getItem("edutrack.accessToken"),
-      ),
+      page.evaluate(() => window.localStorage.getItem("edutrack.accessToken")),
     )
     .toBe("renewed-access-token");
 });

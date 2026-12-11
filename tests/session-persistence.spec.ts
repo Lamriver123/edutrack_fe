@@ -66,6 +66,98 @@ async function fulfillDashboard(route: Route) {
   await route.fulfill({ json: dashboardOverview });
 }
 
+test("a valid matching cached session opens without waiting for auth requests", async ({
+  page,
+}) => {
+  await seedSession(page, restoredAccessToken);
+  const authRequests: string[] = [];
+  let dataRequested = false;
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.startsWith("/api/auth/")) {
+      authRequests.push(path);
+      return; // Any unnecessary auth request would stall the old bootstrap.
+    }
+    if (path === "/api/dashboard/overview") {
+      dataRequested = true;
+      return fulfillDashboard(route);
+    }
+    return route.fulfill({ json: { message: "OK" } });
+  });
+  await page.goto("/dashboard");
+  await expect(page.getByText(user.fullName).first()).toBeVisible();
+  await expect.poll(() => dataRequested).toBe(true);
+  expect(authRequests).toEqual([]);
+  await expect(page.getByText("Đang tải không gian làm việc...")).toHaveCount(
+    0,
+  );
+});
+
+test("an expired cached session opens the shell while one shared refresh unlocks data", async ({
+  page,
+}) => {
+  await seedSession(page, expiredAccessToken);
+  let refreshRoute: Route | undefined;
+  let refreshCount = 0;
+  let profileCount = 0;
+  const dataTokens: string[] = [];
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth/refresh") {
+      refreshCount += 1;
+      refreshRoute = route;
+      return;
+    }
+    if (path === "/api/auth/me") {
+      profileCount += 1;
+      return route.fulfill({ json: user });
+    }
+    if (path === "/api/dashboard/overview") {
+      dataTokens.push(route.request().headers().authorization);
+      return fulfillDashboard(route);
+    }
+    return route.fulfill({ json: { message: "OK" } });
+  });
+  await page.goto("/dashboard");
+  await expect(page.getByText(user.fullName).first()).toBeVisible();
+  await expect.poll(() => Boolean(refreshRoute)).toBe(true);
+  expect(refreshCount).toBe(1);
+  expect(dataTokens).toEqual([]);
+  await refreshRoute!.fulfill({
+    json: { accessToken: restoredAccessToken, user },
+  });
+  await expect.poll(() => dataTokens.length).toBeGreaterThan(0);
+  expect(
+    dataTokens.every((token) => token === `Bearer ${restoredAccessToken}`),
+  ).toBe(true);
+  expect(refreshCount).toBe(1);
+  expect(profileCount).toBe(0);
+});
+
+test("a cached profile for another token identity is not shown while validating", async ({
+  page,
+}) => {
+  const otherToken = `header.${Buffer.from(JSON.stringify({ sub: "other-teacher", exp: 4102444800 })).toString("base64url")}.signature`;
+  await seedSession(page, otherToken);
+  let profileRoute: Route | undefined;
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth/me") {
+      profileRoute = route;
+      return;
+    }
+    if (path === "/api/dashboard/overview") return fulfillDashboard(route);
+    return route.fulfill({ json: { message: "OK" } });
+  });
+  await page.goto("/dashboard");
+  await expect.poll(() => Boolean(profileRoute)).toBe(true);
+  await expect(page.getByText(user.fullName).first()).toHaveCount(0);
+  await profileRoute!.fulfill({
+    json: { ...user, id: "other-teacher", fullName: "Giáo viên khác" },
+  });
+  await expect(page.getByText("Giáo viên khác").first()).toBeVisible();
+});
+
 test("a stalled refresh times out and can be retried without losing the stored token", async ({
   page,
 }) => {
@@ -109,7 +201,7 @@ test("a stalled profile request falls back to the stored user without signing ou
   page,
 }) => {
   await page.clock.install();
-  await seedSession(page, restoredAccessToken);
+  await seedSession(page);
   let profileRequested = false;
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -127,7 +219,7 @@ test("a stalled profile request falls back to the stored user without signing ou
   await expect(page).toHaveURL(/\/dashboard$/);
   expect(
     await page.evaluate(() => localStorage.getItem("edutrack.accessToken")),
-  ).toBe(restoredAccessToken);
+  ).toBe("stored-access-token");
 });
 
 test("a held refresh lock times out without bypassing it and can recover", async ({

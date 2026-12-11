@@ -3,6 +3,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Bell,
@@ -29,7 +30,10 @@ import {
 } from "react";
 import { authApi } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/client";
-import { getAccessTokenSubject } from "@/lib/auth/access-token";
+import {
+  getAccessTokenSubject,
+  shouldRefreshAccessToken,
+} from "@/lib/auth/access-token";
 import {
   AUTH_ACCESS_TOKEN_STORAGE_KEY,
   AUTH_SESSION_CHANGED_EVENT,
@@ -38,8 +42,25 @@ import {
   tokenStorage,
 } from "@/lib/auth/token-storage";
 import type { User } from "@/types/user";
-import { AiScheduleChat, AiScheduleChatButton } from "@/components/schedule/ai-schedule-chat";
+import { AiScheduleChatButton } from "@/components/schedule/ai-schedule-chat-button";
 import { usePushNotifications } from "@/hooks/use-push";
+
+const AiScheduleChat = dynamic(
+  () => import("@/components/schedule/ai-schedule-chat").then(
+    (module) => module.AiScheduleChat,
+  ),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        role="status"
+        className="fixed bottom-24 right-5 rounded-lg border border-[var(--neutral-200)] bg-white p-4 shadow-lg"
+      >
+        Đang mở trợ lý AI...
+      </div>
+    ),
+  },
+);
 
 type NavigationItem = {
   label: string;
@@ -256,14 +277,29 @@ export function DashboardShell({ children }: { children: ReactNode }) {
     let isMounted = true;
 
     async function loadSession() {
-      const token = tokenStorage.getAccessToken();
-      const cachedUser = tokenStorage.getUser();
+      let cachedUser: User | null = null;
 
       setIsLoading(true);
       setSessionError("");
 
       try {
-        if (token) {
+        const token = tokenStorage.getAccessToken();
+        const tokenUserId = getAccessTokenSubject(token);
+        cachedUser = tokenStorage.getUser();
+
+        if (tokenUserId && cachedUser?.id !== tokenUserId) {
+          cachedUser = null;
+        }
+
+        if (tokenUserId && cachedUser?.isEmailVerified && tokenUserId === cachedUser.id) {
+          // The backend still authorizes each data request. The matching
+          // cached profile lets the shell open without a serial /auth/me call.
+          setUser(cachedUser);
+          setIsLoading(false);
+          if (!shouldRefreshAccessToken(token)) return;
+        }
+
+        if (token && !shouldRefreshAccessToken(token)) {
           const currentUser = await authApi.me(token);
           const activeToken = tokenStorage.getAccessToken() ?? token;
 
@@ -282,7 +318,11 @@ export function DashboardShell({ children }: { children: ReactNode }) {
           return;
         }
 
-        tokenStorage.setSession(session.accessToken, session.user);
+        if (tokenUserId && session.user.id !== tokenUserId) {
+          tokenStorage.notifySessionChanged();
+          return;
+        }
+
         setUser(session.user);
       } catch (error) {
         if (!isMounted) {

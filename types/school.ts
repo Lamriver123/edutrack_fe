@@ -131,6 +131,7 @@ export type StudentListFilters = {
   sortBy?: StudentSortField;
   sortOrder?: StudentSortOrder;
   limit?: string;
+  offset?: string;
 };
 
 export type StudentImportResult = {

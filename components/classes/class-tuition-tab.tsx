@@ -502,7 +502,9 @@ export function ClassTuitionTab({
     setIsMutatingReceipt(receipt.id);
 
     try {
-      await openPdfInNewTab(() => schoolApi.getReceiptDownload(receipt.id));
+      await openPdfInNewTab((signal) =>
+        schoolApi.getReceiptDownload(receipt.id, signal),
+      );
     } catch (error) {
       setNotice({ type: "error", text: getErrorMessage(error) });
     } finally {

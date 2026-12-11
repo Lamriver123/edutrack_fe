@@ -3,6 +3,7 @@
 "use client";
 
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { ArrowLeft, BookOpenCheck } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
@@ -10,14 +11,12 @@ import type { FormEvent } from "react";
 import { schoolApi } from "@/lib/api/school";
 import type { Classroom, ClassroomDetail, Student } from "@/types/school";
 import { ClassroomDetailTabs } from "./classroom-detail-tabs";
-import {
-  initialClassForm,
-  type ClassFormState,
-} from "./classroom-types";
+import { initialClassForm, type ClassFormState } from "./classroom-types";
 import { useNotice } from "@/components/ui/notice-provider";
 import {
   ConfirmDialog,
   EmptyState,
+  InlineLoading,
   SecondaryAction,
 } from "./classroom-ui";
 import {
@@ -28,12 +27,21 @@ import {
   parseCurrencyInput,
   toVietnamDateInputValue,
 } from "./classroom-utils";
-import {
-  EditClassModal,
-  type ClassColorUsage,
-} from "./create-class-modal";
-import { StudentPickerModal } from "./student-picker-modal";
+import type { ClassColorUsage } from "./create-class-modal";
 import { useDeferredClassImageUpload } from "./use-deferred-class-image-upload";
+
+const modalLoading = () => <InlineLoading text="Đang tải biểu mẫu..." />;
+const EditClassModal = dynamic(
+  () => import("./create-class-modal").then((module) => module.EditClassModal),
+  { loading: modalLoading },
+);
+const StudentPickerModal = dynamic(
+  () =>
+    import("./student-picker-modal").then(
+      (module) => module.StudentPickerModal,
+    ),
+  { loading: modalLoading },
+);
 
 export function ClassroomDetailPage({ classId }: { classId: string }) {
   const router = useRouter();
@@ -86,9 +94,7 @@ export function ClassroomDetailPage({ classId }: { classId: string }) {
 
   const receiptStudentId = searchParams.get("receiptStudentId");
   const receiptMode =
-    searchParams.get("receiptMode") === "multi_class"
-      ? "multi_class"
-      : "class";
+    searchParams.get("receiptMode") === "multi_class" ? "multi_class" : "class";
   const receiptRequestKey = `${receiptMode}:${receiptStudentId ?? ""}`;
   const initialIssueStudent =
     receiptStudentId && receiptRequestKey !== handledIssueRequestKey
@@ -107,9 +113,12 @@ export function ClassroomDetailPage({ classId }: { classId: string }) {
     return classrooms;
   }
 
-  const handleStudentModalError = useCallback((message: string) => {
-    setNotice({ type: "error", text: message });
-  }, [setNotice]);
+  const handleStudentModalError = useCallback(
+    (message: string) => {
+      setNotice({ type: "error", text: message });
+    },
+    [setNotice],
+  );
 
   const handleStudentAdded = useCallback(
     async (message: string) => {
@@ -370,7 +379,13 @@ export function ClassroomDetailPage({ classId }: { classId: string }) {
           classroom={classDetail}
           isLoading={isLoadingDetail}
           key={`${classId}:${searchParams.get("tab") === "attendance" ? "attendance" : "default"}`}
-          initialActiveTab={receiptStudentId ? "tuition" : searchParams.get("tab") === "attendance" ? "attendance" : undefined}
+          initialActiveTab={
+            receiptStudentId
+              ? "tuition"
+              : searchParams.get("tab") === "attendance"
+                ? "attendance"
+                : undefined
+          }
           initialIssueMode={receiptMode}
           initialIssueStudent={initialIssueStudent}
           onAddStudent={() => setIsStudentModalOpen(true)}
@@ -399,7 +414,9 @@ export function ClassroomDetailPage({ classId }: { classId: string }) {
                 ? [removingStudentId]
                 : []
           }
-          deletingStudentId={isDeletingStudent && studentToDelete ? studentToDelete.id : ""}
+          deletingStudentId={
+            isDeletingStudent && studentToDelete ? studentToDelete.id : ""
+          }
         />
       )}
 

@@ -1,3 +1,4 @@
+import dynamic from "next/dynamic";
 import {
   BarChart3,
   BookOpenCheck,
@@ -15,10 +16,6 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
 import type { Classroom, ClassroomDetail, Student } from "@/types/school";
-import { ClassScheduleTab } from "./class-schedule-tab";
-import { ClassAttendanceTab } from "./class-attendance-tab";
-import { ClassExamTab } from "./exam/class-exam-tab";
-import { ClassTuitionTab } from "./class-tuition-tab";
 import {
   formatMoney,
   getClassColorHex,
@@ -35,8 +32,36 @@ import {
   StudentAvatar,
   TextInput,
 } from "./classroom-ui";
-import { StudentDetailModal } from "./student-detail-modal";
 import styles from "./classroom-manager.module.css";
+
+const tabLoading = () => <InlineLoading text="Đang tải nội dung..." />;
+const ClassScheduleTab = dynamic(
+  () =>
+    import("./class-schedule-tab").then((module) => module.ClassScheduleTab),
+  { loading: tabLoading },
+);
+const ClassAttendanceTab = dynamic(
+  () =>
+    import("./class-attendance-tab").then(
+      (module) => module.ClassAttendanceTab,
+    ),
+  { loading: tabLoading },
+);
+const ClassExamTab = dynamic(
+  () => import("./exam/class-exam-tab").then((module) => module.ClassExamTab),
+  { loading: tabLoading },
+);
+const ClassTuitionTab = dynamic(
+  () => import("./class-tuition-tab").then((module) => module.ClassTuitionTab),
+  { loading: tabLoading },
+);
+const StudentDetailModal = dynamic(
+  () =>
+    import("./student-detail-modal").then(
+      (module) => module.StudentDetailModal,
+    ),
+  { loading: tabLoading },
+);
 
 type DetailTab = "students" | "schedule" | "tuition" | "scores" | "attendance";
 
@@ -96,12 +121,13 @@ export function ClassroomDetailTabs({
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [tuitionIssueStudent, setTuitionIssueStudent] =
     useState<Student | null>(null);
-  const [tuitionIssueMode, setTuitionIssueMode] =
-    useState<"class" | "multi_class">("class");
+  const [tuitionIssueMode, setTuitionIssueMode] = useState<
+    "class" | "multi_class"
+  >("class");
 
   const effectiveActiveTab = initialIssueStudent ? "tuition" : activeTab;
   const effectiveIssueMode = initialIssueStudent
-    ? initialIssueMode ?? "class"
+    ? (initialIssueMode ?? "class")
     : tuitionIssueMode;
   const effectiveIssueStudent = initialIssueStudent ?? tuitionIssueStudent;
 
@@ -188,9 +214,7 @@ export function ClassroomDetailTabs({
                 Chi tiết lớp học
               </div>
               <h3>{classroom.name}</h3>
-              <p>
-                {classroom.description || "Chưa có mô tả cho lớp học này."}
-              </p>
+              <p>{classroom.description || "Chưa có mô tả cho lớp học này."}</p>
               <div className={styles.classDetailMeta}>
                 <span data-status={classroom.status} data-tone="status">
                   <i aria-hidden="true" />
@@ -331,7 +355,9 @@ function StudentActionMenu({
   onDelete: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(
+    null,
+  );
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const isBusy = isRemoving || isDeleting;
@@ -375,10 +401,12 @@ function StudentActionMenu({
     const menuWidth = 228;
     const menuHeight = 140;
     const spaceBelow = window.innerHeight - rect.bottom;
-    const top = spaceBelow < menuHeight + 8
-      ? rect.top - menuHeight - 4
-      : rect.bottom + 4;
-    const left = Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8));
+    const top =
+      spaceBelow < menuHeight + 8 ? rect.top - menuHeight - 4 : rect.bottom + 4;
+    const left = Math.max(
+      8,
+      Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8),
+    );
     setMenuPos({ top, left });
     setOpen(true);
   }
@@ -556,7 +584,6 @@ function StudentsTab({
 
   return (
     <div className="grid gap-4">
-      
       <div className="grid gap-3 lg:grid-cols-[1fr_auto] lg:items-end">
         <TextInput
           icon={<Search size={16} />}
@@ -673,8 +700,7 @@ function StudentsTab({
                   isRemoving={removingStudentId === student.id}
                   isDeleting={deletingStudentId === student.id}
                   disabled={
-                    isBulkRemoving ||
-                    removingStudentIdSet.has(student.id)
+                    isBulkRemoving || removingStudentIdSet.has(student.id)
                   }
                   onRemove={() => onRemoveStudent(student)}
                   onDelete={() => onDeleteStudent(student)}

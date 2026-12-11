@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 import {
   Check,
   ChevronDown,
@@ -16,7 +17,7 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { ChangeEvent, FormEvent, KeyboardEvent } from "react";
 import { schoolApi } from "@/lib/api/school";
 import type {
@@ -47,10 +48,9 @@ import {
   SecondaryAction,
   TextInput,
 } from "@/components/classes/classroom-ui";
-import { StudentDetailModal } from "@/components/classes/student-detail-modal";
-import { StudentFormFields } from "@/components/classes/student-form-fields";
 import { useDeferredStudentAvatarUpload } from "@/components/classes/use-deferred-student-avatar-upload";
 import styles from "@/components/classes/classroom-manager.module.css";
+import { useStudentDirectoryData } from "./use-student-directory-data";
 import {
   BulkStudentActionMenu,
   DeleteStudentModal,
@@ -59,6 +59,22 @@ import {
   StudentDirectoryIdentity,
   buildStudentUpdatePayload,
 } from "@/components/students/student-directory-parts";
+
+const detailLoading = () => <InlineLoading text="Đang tải biểu mẫu..." />;
+const StudentDetailModal = dynamic(
+  () =>
+    import("@/components/classes/student-detail-modal").then(
+      (module) => module.StudentDetailModal,
+    ),
+  { loading: detailLoading },
+);
+const StudentFormFields = dynamic(
+  () =>
+    import("@/components/classes/student-form-fields").then(
+      (module) => module.StudentFormFields,
+    ),
+  { loading: detailLoading },
+);
 
 const studentStatusOptions: Array<{
   label: string;
@@ -89,7 +105,6 @@ const studentSortOrderOptions: Array<{
 
 export function StudentDirectory() {
   const router = useRouter();
-  const [students, setStudents] = useState<Student[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | StudentStatus>(
     "active",
@@ -100,7 +115,6 @@ export function StudentDirectory() {
   const [studentForm, setStudentForm] =
     useState<StudentFormState>(initialStudentForm);
   const { setNotice } = useNotice();
-  const [isLoading, setIsLoading] = useState(true);
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
   const [mobileSelectOpenKey, setMobileSelectOpenKey] = useState<string | null>(
     null,
@@ -129,6 +143,34 @@ export function StudentDirectory() {
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [openingReceiptStudentId, setOpeningReceiptStudentId] = useState("");
+  const reportDirectoryError = useCallback(
+    (error: unknown) => {
+      setNotice({ type: "error", text: getErrorMessage(error) });
+    },
+    [setNotice],
+  );
+  const resetDirectorySelection = useCallback(
+    () => setSelectedStudents([]),
+    [],
+  );
+  const {
+    students,
+    isLoading,
+    isLoadingMore,
+    hasMore,
+    loadMoreStudents,
+    reloadStudents,
+  } = useStudentDirectoryData(
+    {
+      gradeLevel: gradeFilter,
+      search,
+      sortBy,
+      sortOrder,
+      status: statusFilter === "all" ? undefined : statusFilter,
+    },
+    reportDirectoryError,
+    resetDirectorySelection,
+  );
   const {
     avatarPreviewUrl,
     isUploadingAvatar,
@@ -152,53 +194,6 @@ export function StudentDirectory() {
   const allVisibleSelected =
     students.length > 0 &&
     students.every((student) => selectedStudentIds.has(student.id));
-
-  useEffect(() => {
-    let isCurrent = true;
-    const timer = window.setTimeout(async () => {
-      setIsLoading(true);
-
-      try {
-        const results = await schoolApi.listStudents({
-          gradeLevel: gradeFilter,
-          limit: "200",
-          search,
-          sortBy,
-          sortOrder,
-          status: statusFilter === "all" ? undefined : statusFilter,
-        });
-
-        if (isCurrent) {
-          setStudents(results);
-        }
-      } catch (error) {
-        if (isCurrent) {
-          setNotice({ type: "error", text: getErrorMessage(error) });
-        }
-      } finally {
-        if (isCurrent) {
-          setIsLoading(false);
-        }
-      }
-    }, 250);
-
-    return () => {
-      isCurrent = false;
-      window.clearTimeout(timer);
-    };
-  }, [gradeFilter, search, sortBy, sortOrder, statusFilter, setNotice]);
-
-  async function reloadStudents() {
-    const results = await schoolApi.listStudents({
-      gradeLevel: gradeFilter,
-      limit: "200",
-      search,
-      sortBy,
-      sortOrder,
-      status: statusFilter === "all" ? undefined : statusFilter,
-    });
-    setStudents(results);
-  }
 
   function resetFilters() {
     setSearch("");
@@ -689,7 +684,9 @@ export function StudentDirectory() {
           </div>
 
           {isMobileFiltersOpen ? (
-            <div className={`relative z-[60] grid grid-cols-2 gap-2 rounded-lg border border-[var(--neutral-200)] bg-[var(--neutral-50)] p-2 ${styles.mobileFilterPanel}`}>
+            <div
+              className={`relative z-[60] grid grid-cols-2 gap-2 rounded-lg border border-[var(--neutral-200)] bg-[var(--neutral-50)] p-2 ${styles.mobileFilterPanel}`}
+            >
               <label className="col-span-2 flex h-10 items-center gap-2 rounded-md border border-[var(--neutral-200)] bg-white px-3 text-[var(--neutral-400)]">
                 <Filter size={15} />
                 <input
@@ -776,7 +773,9 @@ export function StudentDirectory() {
             value={sortOrder}
           />
           <div className="grid gap-2">
-            <span className="text-[14px] font-bold text-transparent">Tổng</span>
+            <span className="text-[14px] font-bold text-transparent">
+              Đang hiển thị
+            </span>
             <div className="relative">
               <span
                 className={`inline-flex h-12 w-full items-center justify-center rounded-lg border border-[var(--neutral-200)] bg-[var(--neutral-50)] px-4 text-[14px] font-bold text-[var(--neutral-600)] ${
@@ -909,6 +908,28 @@ export function StudentDirectory() {
             }
           />
         )}
+        {!isLoading && students.length ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[13px] font-semibold text-[var(--neutral-500)]">
+              Đang hiển thị {students.length} học sinh
+              {hasMore ? ". Tải thêm để xem tiếp." : "."}
+            </p>
+            {hasMore ? (
+              <SecondaryAction
+                disabled={isLoadingMore}
+                icon={
+                  isLoadingMore ? (
+                    <LoaderCircle className="animate-spin" size={16} />
+                  ) : undefined
+                }
+                onClick={() => void loadMoreStudents()}
+                type="button"
+              >
+                {isLoadingMore ? "Đang tải thêm..." : "Xem thêm học sinh"}
+              </SecondaryAction>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       {isImportModalOpen ? (
@@ -1119,7 +1140,10 @@ function CompactMobileSelect({
       onBlur={(event) => {
         const nextFocus = event.relatedTarget;
 
-        if (nextFocus instanceof Node && event.currentTarget.contains(nextFocus)) {
+        if (
+          nextFocus instanceof Node &&
+          event.currentTarget.contains(nextFocus)
+        ) {
           return;
         }
 
@@ -1149,7 +1173,9 @@ function CompactMobileSelect({
       </button>
 
       {isOpen ? (
-        <div className={`absolute left-0 right-0 top-[calc(100%+6px)] z-[70] grid rounded-lg border border-[var(--neutral-200)] bg-white p-1 shadow-[0_16px_36px_rgba(15,23,42,0.16)] ${styles.mobileSelectMenu}`}>
+        <div
+          className={`absolute left-0 right-0 top-[calc(100%+6px)] z-[70] grid rounded-lg border border-[var(--neutral-200)] bg-white p-1 shadow-[0_16px_36px_rgba(15,23,42,0.16)] ${styles.mobileSelectMenu}`}
+        >
           {options.map((option) => {
             const isSelected = option.value === value;
 

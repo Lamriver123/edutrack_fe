@@ -122,7 +122,9 @@ export function DashboardOverview() {
   async function openReceiptPdf(receiptId: string) {
     setOpeningReceiptId(receiptId);
     try {
-      await openPdfInNewTab(() => schoolApi.getReceiptDownload(receiptId));
+      await openPdfInNewTab((signal) =>
+        schoolApi.getReceiptDownload(receiptId, signal),
+      );
     } catch (openError) {
       setNotice({ type: "error", text: getErrorMessage(openError) });
     } finally {

@@ -658,13 +658,27 @@ export const schoolApi = {
     return receipts.filter((receipt) => receipt.paymentStatus !== "cancelled");
   },
 
-  getReceiptDownload(receiptId: string): Promise<ReceiptDownloadResponse> {
-    return apiBlobRequest(
-      `/receipts/${receiptId}/download`,
-      {
-        token: getToken(),
-      },
+  async getReceiptDownload(
+    receiptId: string,
+    signal?: AbortSignal,
+  ): Promise<ReceiptDownloadResponse> {
+    const controller = new AbortController();
+    const onAbort = () => controller.abort(signal?.reason);
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(
+      () => controller.abort(new Error("Tải PDF quá lâu. Vui lòng thử lại.")),
+      45_000,
     );
+    try {
+      return await apiBlobRequest(`/receipts/${receiptId}/download`, {
+        token: getToken(),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
   },
 
   getReceiptDetail(receiptId: string) {

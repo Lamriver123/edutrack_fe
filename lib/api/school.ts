@@ -11,6 +11,7 @@ import type {
   CreateStudentPayload,
   CreateTemporarySchedulePayload,
   DashboardOverviewData,
+  DashboardRevenueChartData,
   DeleteStudentMode,
   EnrollmentBulkResponse,
   EnrollmentResponse,
@@ -93,6 +94,13 @@ export const schoolApi = {
     return apiRequest<DashboardOverviewData>("/dashboard/overview", {
       token: getToken(),
     });
+  },
+
+  getDashboardRevenue(year: string, signal?: AbortSignal) {
+    return apiRequest<DashboardRevenueChartData>(
+      `/dashboard/revenue${buildQuery({ year })}`,
+      { token: getToken(), signal },
+    );
   },
 
   checkFixedSchedule(classId: string, payload: SaveFixedSchedulePayload) {

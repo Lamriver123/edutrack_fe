@@ -19,7 +19,7 @@ import {
   Users,
   WalletCards,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDashboardUser } from "@/components/layout/dashboard-shell";
 import {
   formatMoney,
@@ -31,6 +31,7 @@ import { openPdfInNewTab } from "@/lib/files/open-pdf-in-new-tab";
 import { useNotice } from "@/components/ui/notice-provider";
 import { WelcomePanel } from "@/components/dashboard/dashboard-welcome-panel";
 import { YearlyRevenueChart } from "@/components/dashboard/yearly-revenue-chart";
+import { ConfirmDialog } from "@/components/classes/classroom-ui";
 import type {
   DashboardOverviewData,
   DashboardPendingPayment,
@@ -69,50 +70,65 @@ export function DashboardOverview() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
   const [openingReceiptId, setOpeningReceiptId] = useState("");
+  const [paymentToConfirm, setPaymentToConfirm] =
+    useState<DashboardPendingPayment | null>(null);
+  const [isSavingPayment, setIsSavingPayment] = useState(false);
+  const loadRevision = useRef(0);
   const { setNotice } = useNotice();
 
   const loadOverview = useCallback(async () => {
+    const revision = ++loadRevision.current;
     setIsLoading(true);
     setError("");
 
     try {
       const data = await schoolApi.getDashboardOverview();
-      setOverview(data);
+      if (revision === loadRevision.current) setOverview(data);
     } catch (err) {
-      setError(getErrorMessage(err));
+      if (revision === loadRevision.current) setError(getErrorMessage(err));
     } finally {
-      setIsLoading(false);
+      if (revision === loadRevision.current) setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    let isMounted = true;
-
-    async function loadInitialOverview() {
-      try {
-        const data = await schoolApi.getDashboardOverview();
-
-        if (isMounted) {
-          setOverview(data);
-          setError("");
-        }
-      } catch (err) {
-        if (isMounted) {
-          setError(getErrorMessage(err));
-        }
-      } finally {
-        if (isMounted) {
-          setIsLoading(false);
-        }
-      }
-    }
-
-    void loadInitialOverview();
-
+    const timer = window.setTimeout(() => void loadOverview(), 0);
     return () => {
-      isMounted = false;
+      window.clearTimeout(timer);
+      loadRevision.current += 1;
     };
-  }, []);
+  }, [loadOverview]);
+
+  async function confirmPayment() {
+    if (!paymentToConfirm || isSavingPayment) return;
+    setIsSavingPayment(true);
+    try {
+      await schoolApi.updateReceiptPayment(paymentToConfirm.id, {
+        paymentStatus: "paid",
+        paidAmount: paymentToConfirm.totalAmount,
+      });
+      setOverview((current) =>
+        current
+          ? {
+              ...current,
+              pendingPayments: current.pendingPayments.filter(
+                (item) => item.id !== paymentToConfirm.id,
+              ),
+            }
+          : current,
+      );
+      setPaymentToConfirm(null);
+      setNotice({
+        type: "success",
+        text: `Đã xác nhận thanh toán hóa đơn ${paymentToConfirm.receiptNumber ?? ""}.`,
+      });
+      await loadOverview();
+    } catch (cause) {
+      setNotice({ type: "error", text: getErrorMessage(cause) });
+    } finally {
+      setIsSavingPayment(false);
+    }
+  }
 
   const pendingAmount = useMemo(
     () => overview?.revenue.overall.outstandingAmount ?? 0,
@@ -169,11 +185,24 @@ export function DashboardOverview() {
           </div>
 
           <PendingPaymentsPanel
+            isSavingPayment={isSavingPayment}
+            onConfirmPayment={setPaymentToConfirm}
             openingReceiptId={openingReceiptId}
             onViewPdf={(receiptId) => void openReceiptPdf(receiptId)}
             payments={overview.pendingPayments}
           />
         </>
+      ) : null}
+      {paymentToConfirm ? (
+        <ConfirmDialog
+          title="Xác nhận thanh toán"
+          confirmText="Đã thu đủ"
+          icon={<Banknote size={22} />}
+          description={`Xác nhận đã thu ${formatMoney(paymentToConfirm.remainingAmount)} còn lại của hóa đơn ${paymentToConfirm.receiptNumber ?? ""} cho ${paymentToConfirm.studentName}? Hóa đơn sẽ được đánh dấu đã thanh toán đủ ${formatMoney(paymentToConfirm.totalAmount)}.`}
+          isLoading={isSavingPayment}
+          onCancel={() => setPaymentToConfirm(null)}
+          onConfirm={() => void confirmPayment()}
+        />
       ) : null}
     </div>
   );
@@ -560,10 +589,14 @@ function RevenueMetric({
 }
 
 function PendingPaymentsPanel({
+  isSavingPayment,
+  onConfirmPayment,
   openingReceiptId,
   onViewPdf,
   payments,
 }: {
+  isSavingPayment: boolean;
+  onConfirmPayment: (payment: DashboardPendingPayment) => void;
   openingReceiptId: string;
   onViewPdf: (receiptId: string) => void;
   payments: DashboardPendingPayment[];
@@ -594,6 +627,8 @@ function PendingPaymentsPanel({
         {payments.length ? (
           payments.map((payment) => (
             <PendingPaymentItem
+              isSavingPayment={isSavingPayment}
+              onConfirmPayment={onConfirmPayment}
               isOpeningPdf={openingReceiptId === payment.id}
               key={payment.id}
               onViewPdf={onViewPdf}
@@ -613,10 +648,14 @@ function PendingPaymentsPanel({
 }
 
 function PendingPaymentItem({
+  isSavingPayment,
+  onConfirmPayment,
   isOpeningPdf,
   onViewPdf,
   payment,
 }: {
+  isSavingPayment: boolean;
+  onConfirmPayment: (payment: DashboardPendingPayment) => void;
   isOpeningPdf: boolean;
   onViewPdf: (receiptId: string) => void;
   payment: DashboardPendingPayment;
@@ -681,7 +720,17 @@ function PendingPaymentItem({
         </div>
       </div>
 
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <button
+          aria-label={`Xác nhận thanh toán hóa đơn ${payment.receiptNumber ?? ""}`}
+          className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-emerald-600 px-3 text-[13px] font-bold text-white transition hover:bg-emerald-700 disabled:opacity-50 sm:w-auto"
+          disabled={isSavingPayment}
+          onClick={() => onConfirmPayment(payment)}
+          type="button"
+        >
+          <CheckCircle2 size={15} />
+          Xác nhận thanh toán
+        </button>
         <button
           aria-label={`Xem PDF hóa đơn ${payment.receiptNumber}`}
           className="grid size-10 shrink-0 place-items-center rounded-md border border-[var(--neutral-200)] bg-white text-[var(--brand-700)] transition hover:border-[var(--brand-200)] hover:bg-[var(--brand-50)] disabled:cursor-not-allowed disabled:bg-[var(--neutral-100)] disabled:text-[var(--neutral-400)]"

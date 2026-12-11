@@ -309,6 +309,15 @@ export type DashboardMonthlyRevenue = {
   collectedAmount: number;
 };
 
+export type DashboardRevenueChartData = {
+  year: number | null;
+  points: Array<{
+    period: number;
+    issuedAmount: number;
+    collectedAmount: number;
+  }>;
+};
+
 export type DashboardPendingPayment = {
   id: string;
   classId?: string;
@@ -344,6 +353,7 @@ export type DashboardOverviewData = {
   };
   revenue: {
     year: number;
+    availableYears?: number[];
     monthly: DashboardMonthlyRevenue[];
     currentMonth: DashboardRevenueStats;
     collectedThisMonth: number;
